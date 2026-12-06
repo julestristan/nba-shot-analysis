@@ -15,3 +15,7 @@ data/.api_cache/
 # Python
 __pycache__/
 *.pyc
+
+# Modeles entraines et resultats (regeneres par python -m shot_model.train)
+models/
+.DS_Store

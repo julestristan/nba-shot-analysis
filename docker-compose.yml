@@ -4,5 +4,6 @@ services:
     container_name: jupyter-csv
     ports:
       - "8000:8888"
+      - "8501:8501"   # streamlit
     volumes:
       - .:/app
