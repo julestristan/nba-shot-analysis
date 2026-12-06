@@ -20,3 +20,7 @@ numba==0.59.1
 # --- Traitement de gros CSV (deja dans l'image, figes ici) ---
 duckdb==1.5.5
 polars==1.44.1
+
+# --- Modelisation & application ---
+shap==0.46.0
+streamlit==1.40.2
