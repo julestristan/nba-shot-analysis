@@ -114,34 +114,52 @@ def draw_court(ax, color=GRAY, lw=1.0):
 
 
 # --------------------------------------------------------------------------
-def fig_rupture_panier():
-    """Part des tirs de zone restreinte au point du panier, sur toutes les saisons brutes."""
+def fig_rupture_panier(avant: int = 2009, apres: int = 2013, n: int = 6_000):
+    """Tirs de zone restreinte : avant 2010-11 ils sont presque tous enregistres au point du panier.
+
+    Deux cartes zoomees sous le panier (une saison avant la rupture, une apres) ; les
+    statistiques portent sur toutes les saisons brutes.
+    """
+    au_panier = f"(abs(LOC_X) < 0.05 AND abs(LOC_Y - {C.BASKET_Y}) < 0.3)"
     df = _q(f"""
-        SELECT SEASON_1,
-               avg((abs(LOC_X) < 0.05 AND abs(LOC_Y - {C.BASKET_Y}) < 0.3)::INT) AS part,
-               count(*) AS n,
-               sum((abs(LOC_X) < 0.05 AND abs(LOC_Y - {C.BASKET_Y}) < 0.3)::INT) AS k
+        SELECT SEASON_1, avg({au_panier}::INT) AS part, count(*) AS n, sum({au_panier}::INT) AS k
         FROM {RAW} WHERE BASIC_ZONE = 'Restricted Area' GROUP BY 1 ORDER BY 1
     """).df()
-    avant = df[df.SEASON_1 < C.COORD_FIABLE_FROM_SEASON]
-    apres = df[df.SEASON_1 >= C.COORD_FIABLE_FROM_SEASON]
-    st = _prop_ztest(avant.k.sum(), avant.n.sum(), apres.k.sum(), apres.n.sum())
+    av = df[df.SEASON_1 < C.COORD_FIABLE_FROM_SEASON]
+    ap = df[df.SEASON_1 >= C.COORD_FIABLE_FROM_SEASON]
+    st = _prop_ztest(av.k.sum(), av.n.sum(), ap.k.sum(), ap.n.sum())
     st.update({"part_avant": st["p1"], "part_apres": st["p2"],
-               "tirs_concernes_avant": int(avant.k.sum())})
+               "tirs_concernes_avant": int(av.k.sum()),
+               "part_par_saison": dict(zip(df.SEASON_1.astype(int), df.part.round(4)))})
 
-    fig, ax = plt.subplots(figsize=(9, 3.8))
-    x = np.arange(len(df))
-    i0 = int((df.SEASON_1 < C.FIRST_SEASON).sum())
-    ax.axvspan(i0 - 0.5, len(df) - 0.5, color=GRID, alpha=0.6, lw=0)
-    ax.plot(x, df.part, color=BLUE, lw=2, marker="o", ms=5)
-    ax.set_xticks(x, _season_labels(df.SEASON_1), rotation=60, ha="right")
-    _pct_fmt(ax)
-    ax.set_ylim(0, 1)
-    ax.set_ylabel("Part des tirs de zone restreinte")
-    ax.set_title("Avant 2010-11, la majorité des tirs au cercle sont ramenés au point du panier")
-    ax.text((i0 + len(df)) / 2 - 0.5, 0.93, "fenêtre retenue (10 saisons)", ha="center",
-            color=INK2, fontsize=9)
-    fig.tight_layout()
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.6))
+    for ax, season in ((axes[0], avant), (axes[1], apres)):
+        d = _q(f"""
+            SELECT * FROM (SELECT LOC_X, LOC_Y FROM {RAW}
+                           WHERE SEASON_1 = {season} AND BASIC_ZONE = 'Restricted Area')
+            USING SAMPLE reservoir({n} ROWS) REPEATABLE ({C.SPLIT_SEED})
+        """).df()
+        part = float(df.loc[df.SEASON_1 == season, "part"].iloc[0])
+        draw_court(ax)
+        ax.scatter(d.LOC_X, d.LOC_Y, s=4, color=BLUE, alpha=0.25, lw=0)
+        # le disque orange a une surface proportionnelle a la part des tirs empiles au point du panier
+        ax.scatter([0], [C.BASKET_Y], s=2600 * part, color=ORANGE, alpha=0.85, lw=0, zorder=3)
+        ax.set_xlim(-9, 9)
+        ax.set_ylim(-0.5, 13)
+        lab = _season_labels([season])[0]
+        ax.set_title(f"{lab} : {frpct(part, 0)} des tirs sur le point du panier", fontsize=11)
+    axes[0].annotate("tous ces tirs sont\nempilés sur un seul point", (0.6, C.BASKET_Y + 0.4),
+                     xytext=(2.2, 9.5), color=INK2, fontsize=9,
+                     arrowprops=dict(arrowstyle="-", color=GRAY))
+    axes[1].annotate("la vraie position\nde chaque tir", (2.5, 7.5), xytext=(3.2, 10.5),
+                     color=INK2, fontsize=9, arrowprops=dict(arrowstyle="-", color=GRAY))
+    fig.suptitle("Tirs pris sous le panier : avant 2010-11, la position réelle n'est pas enregistrée",
+                 x=0.02, ha="left", fontsize=12.5, fontweight="semibold")
+    fig.text(0.02, 0.01, f"Points bleus : {n:,} tirs de zone restreinte tirés au hasard. ".replace(",", " ")
+             + "Disque orange : sa taille montre la part des tirs empilés au point du panier.\n"
+             + f"Sur toutes les saisons : {frpct(st['part_avant'])} avant 2010-11, {frpct(st['part_apres'])} ensuite.",
+             fontsize=8.5, color=INK2)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     return _save(fig, "prep_01_rupture_panier"), st
 
 
@@ -381,7 +399,7 @@ def fig_ablation():
     labels = {"1_geometrie": "Géométrie (distance, angle, zone)", "2_geste": "+ geste",
               "3_contexte_match": "+ contexte de match", "4_joueur_sequence": "+ joueur et séquence"}
     rows = [(labels[a["groupe"]], a["auc"]) for a in ab]
-    rows.append(("+ adresse au-delà de l'attendu", res["hgb_avec_adresse_hors_attente"]["auc"]))
+    rows.append(("+ bonus d'adresse du joueur", res["hgb_avec_adresse_hors_attente"]["auc"]))
     st = {"auc_par_etape": dict(rows), "auc_regression_logistique": res["regression_logistique"]["auc"],
           "auc_test_temporel": res["hgb_test_temporel"]["auc"]}
     fig, ax = plt.subplots(figsize=(9, 3.6))
@@ -422,7 +440,7 @@ def fig_calibration_joueurs():
     ax.scatter(d.predite_sans_joueur, y, s=60, color=ORANGE, zorder=3, label="Prédite, sans info joueur",
                edgecolor=SURFACE, linewidth=1.5)
     ax.scatter(d.predite_adresse_hors_attente, y, s=60, color=BLUE, zorder=3,
-               label="Prédite, avec adresse au-delà de l'attendu", edgecolor=SURFACE, linewidth=1.5)
+               label="Prédite, avec bonus d'adresse du joueur", edgecolor=SURFACE, linewidth=1.5)
     ax.scatter(d.reussite_reelle, y, s=70, color=INK, marker="D", zorder=4, label="Réussite réelle",
                edgecolor=SURFACE, linewidth=1.5)
     ax.set_yticks(y, d.joueur)
@@ -456,6 +474,121 @@ def fig_importance():
             ha="right", va="center", color=INK2, fontsize=9.5)
     fig.tight_layout()
     return _save(fig, "prep_12_importance_features"), st
+
+
+# --------------------------------------------------------------------------
+# Interpretabilite (SHAP) : les valeurs sont calculees dans le notebook, ces fonctions
+# ne font que les dessiner.
+# --------------------------------------------------------------------------
+LIBELLES_SHAP = {
+    "ACTION_TYPE": "geste", "distance_ft": "distance", "reussite_tirs_precedents": "derniers tirs réussis",
+    "tirs_deja_pris": "tirs déjà pris dans le match", "equipe": "équipe du tireur",
+    "BASIC_ZONE": "zone", "adversaire": "adversaire", "POSITION": "poste",
+    "saisons_depuis_premiere_apparition": "ancienneté",
+    "temps_restant_periode_s": "temps restant dans le quart-temps", "angle_deg": "angle",
+    "LOC_Y": "profondeur",
+}
+ZONES_FR = {"Restricted Area": "sous le panier", "In The Paint (Non-RA)": "raquette",
+            "Mid-Range": "mi-distance", "Left Corner 3": "corner gauche",
+            "Right Corner 3": "corner droit", "Above the Break 3": "3 points de face",
+            "Backcourt": "propre moitié de terrain"}
+def _valeur_lisible(f: str, v, valeurs: dict) -> str:
+    """Valeur d'une feature pour un tir, ecrite pour un lecteur (pas pour le modele)."""
+    if v is None:
+        return "aucun tir avant" if f == "reussite_tirs_precedents" else "inconnu"
+    if f == "distance_ft":
+        n = round(v)
+        return f"{n} pied" + ("s" if n > 1 else "")
+    if f == "reussite_tirs_precedents":
+        n = min(int(valeurs["tirs_deja_pris"]), 3)
+        return f"{round(v * n)} sur {n}"
+    if f == "tirs_deja_pris":
+        return str(int(v))
+    if f == "BASIC_ZONE":
+        return ZONES_FR.get(v, v)
+    if f == "saisons_depuis_premiere_apparition":
+        s = int(v) + 1
+        return "1re saison" if s == 1 else f"{s}e saison"
+    if f == "temps_restant_periode_s":
+        m, s = divmod(int(v), 60)
+        return f"{m} min {s:02d} s" if m else f"{s} s"
+    if f == "angle_deg":
+        return f"{round(v)}°"
+    if f == "LOC_Y":
+        return f"{fr(v, 0)} pieds de la ligne de fond"
+    return str(v)
+
+
+def fig_shap_cascade(tir: pd.DataFrame, depart: float, contributions: pd.Series, sujet: str,
+                     nom: str, n_affiches: int = 4):
+    """Interpretabilite locale : decomposition de la probabilite d'UN tir (cascade SHAP).
+
+    tir : la ligne du tir explique ; depart : la valeur de base de SHAP ;
+    contributions : une valeur par feature (en probabilite, pas en points).
+    """
+    import pandas as pd
+    from . import model_features as M
+    contributions = contributions.reindex(contributions.abs().sort_values(ascending=False).index)
+    feats = list(contributions.index[:n_affiches])
+    autres = list(contributions.index[n_affiches:])
+    ligne = tir.iloc[0]
+    valeurs = {f: (None if pd.isna(ligne[f]) else ligne[f]) for f in contributions.index}
+    vals = [contributions[f] for f in feats] + [contributions[autres].sum()]
+    labels = ([f"{LIBELLES_SHAP[f]} : {_valeur_lisible(f, valeurs[f], valeurs)}" for f in feats]
+              + [f"les {len(autres)} autres features"])
+    pred = depart + contributions.sum()
+    st = {"joueur": ligne["PLAYER_NAME"], "valeur_de_base": depart, "prediction": pred,
+          "reel": int(ligne[M.TARGET]),
+          "contributions_pts": {lab: round(100 * v, 1) for lab, v in zip(labels, vals)}}
+
+    rows = ["point de départ : réussite moyenne"] + labels + ["probabilité prédite pour ce tir"]
+    y = np.arange(len(rows))[::-1]
+    fig, ax = plt.subplots(figsize=(9.5, 4.2))
+    ax.barh(y[0], depart, color=GRAY, height=0.6)
+    ax.text(depart + 0.01, y[0], frpct(depart), va="center", fontsize=9.5, color=INK2)
+    cum = depart
+    for i, v in enumerate(vals, start=1):
+        ax.barh(y[i], v, left=cum, color=BLUE if v >= 0 else ORANGE, height=0.6)
+        signe = "+" if v >= 0 else chr(0x2212)
+        ax.text(max(cum, cum + v) + 0.01, y[i], f"{signe}{fr(abs(100 * v))} pts", va="center",
+                fontsize=9.5, color=INK2)
+        ax.plot([cum + v, cum + v], [y[i] - 0.3, y[i + 1] + 0.3], color=INK2, lw=0.7)
+        cum += v
+    ax.barh(y[-1], pred, color=INK2, height=0.6)
+    ax.text(pred + 0.01, y[-1], frpct(pred), va="center", fontsize=9.5, color=INK, weight="semibold")
+    ax.set_yticks(y, rows)
+    ax.grid(axis="y", visible=False)
+    _pct_fmt(ax, "x")
+    ax.set_xlim(0, 1.08)
+    ax.set_xlabel("Probabilité de réussite (bleu : la feature la fait monter ; orange : baisser)")
+    saison = _season_labels([int(ligne["SEASON_1"])])[0]
+    resultat = "marqué" if ligne[M.TARGET] else "raté"
+    ax.set_title(f"{sujet} : {ligne['PLAYER_NAME']}, {saison}, {frpct(pred, 0)} prédit, {resultat}")
+    fig.tight_layout()
+    return _save(fig, nom), st
+
+
+def fig_shap_global(moyenne: pd.Series, n_tirs: int):
+    """Interpretabilite globale : taille moyenne de la contribution de chaque feature."""
+    moyenne = moyenne.sort_values()
+    vals = 100 * moyenne
+    deux = vals["ACTION_TYPE"] + vals["distance_ft"]
+    st = {"points_moyens": vals.round(1).sort_values(ascending=False).to_dict(),
+          "geste_plus_distance_pts": round(deux, 1), "dix_autres_pts": round(vals.sum() - deux, 1)}
+    fig, ax = plt.subplots(figsize=(9, 4.4))
+    y = np.arange(len(vals))
+    ax.barh(y, vals, color=BLUE, height=0.65)
+    for yi, v in zip(y, vals):
+        ax.text(v + 0.1, yi, f"{fr(v)} pts", va="center", fontsize=9, color=INK2)
+    ax.set_yticks(y, [LIBELLES_SHAP[f] for f in vals.index])
+    ax.grid(axis="y", visible=False)
+    ax.set_xlim(0, vals.max() * 1.15)
+    n = f"{n_tirs:,}".replace(",", " ")
+    ax.set_xlabel(f"De combien la feature déplace la probabilité d'un tir, en moyenne sur {n} tirs "
+                  "(points)")
+    ax.set_title("Le geste et la distance pèsent plus que les 10 autres features réunies")
+    fig.tight_layout()
+    return _save(fig, "prep_13_shap_global"), st
 
 
 ALL = [fig_rupture_panier, fig_echelle_distance, fig_shotchart_correction, fig_couverture_joueurs,
