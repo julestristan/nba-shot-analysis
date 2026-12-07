@@ -1,4 +1,4 @@
-# Analyse des tirs NBA : données brutes, preprocessing et modèles testés
+# Analyse des tirs NBA : données brutes, preprocessing, modèles testés et interprétabilité
 
 **Auteur :** Paul · **Projet :** DataScientest, Analyse des tirs de joueurs NBA
 
@@ -29,6 +29,7 @@
 | Contrôles de validation indépendants | 9 sur 9 réussis |
 | Contrôle de « triche » (fuite de données) | aucune fuite détectée |
 | Premiers modèles, note de 0,5 (hasard) à 1 (parfait) | 0,653 (régression logistique) et **0,670** (gradient boosting), sans aucun réglage |
+| Interprétabilité (SHAP) | le geste et la distance déplacent la probabilité d'un tir de près de 13 points en moyenne, plus que les 10 autres features réunies (§3.6) |
 
 ---
 
@@ -40,7 +41,9 @@ Le fichier brut contient **4 450 789 tirs** sur 22 saisons. Une ligne correspond
 
 ![Rupture de 2010-11](figures/prep_01_rupture_panier.png)
 
-Jusqu'en 2009-10, **77,8 %** des tirs pris sous le panier sont enregistrés exactement au point du panier : leur position réelle est perdue. À partir de 2010-11, cette part tombe à **5,7 %**. Un test de comparaison de deux proportions confirme qu'il s'agit d'un changement dans la façon de collecter les données, et pas du hasard (écart de 72 points, z = 880, p < 10⁻³⁰⁰).
+Chaque point bleu est un tir pris sous le panier (zone restreinte), placé là où le fichier dit qu'il a été pris. Le disque orange montre combien de tirs sont enregistrés **pile sur le point du panier**, comme si le joueur avait tiré depuis l'intérieur du cercle : plus il est gros, plus il y en a.
+
+En 2008-09 (à gauche), 77 % des tirs sous le panier sont empilés sur ce seul point : la NBA ne notait pas leur vraie position. En 2012-13 (à droite), ils sont presque tous à leur vraie place. Sur toutes les saisons, la part passe de **77,8 %** jusqu'en 2009-10 à **5,7 %** à partir de 2010-11. Un test de comparaison de deux proportions confirme qu'il s'agit d'un changement dans la façon de collecter les données, et pas du hasard (écart de 72 points, z = 880, p < 10⁻³⁰⁰).
 
 **Conséquence :** pour les saisons anciennes, une carte des tirs près du panier n'a pas de sens, et la position exacte du tir ne peut pas servir au modèle. C'est la première raison de ne garder que des saisons récentes (§2.1).
 
@@ -314,7 +317,50 @@ L'objectif 2 demande la probabilité que **chaque joueur** marque. J'ai donc com
 
 **Constat.** Sans information sur le joueur (points orange), le modèle se trompe de **3,3 points** en moyenne sur son niveau. Il prédit 50,4 % pour Jokić, qui réussit 55,9 % de ses tirs, et surestime Westbrook de 5,8 points. Le modèle regarde le tir, pas le talent du tireur : il donne à Jokić la réussite d'un joueur moyen qui prendrait les mêmes tirs.
 
-**Une piste testée** (points bleus) : ajouter l'**adresse du joueur au-delà de l'attendu**, c'est-à-dire combien il marque de plus (ou de moins) que ce que le modèle prévoyait pour ses tirs. Je la calcule sans fuite : pour chaque tir, uniquement à partir des autres matchs. L'erreur moyenne passe de 3,3 à **1,7 point**, et la prédiction devient meilleure pour 10 joueurs sur 11.
+**Une piste testée** (points bleus) : donner au modèle le **bonus d'adresse** du joueur. C'est ce que le joueur marque, moins ce qu'un joueur moyen aurait marqué avec les mêmes tirs. Exemple : sur 100 tirs, le modèle attend 40 réussites d'un joueur moyen ; si le joueur en marque 46, son bonus est de +6. Jokić a un bonus de +5,5, Westbrook de −5,8. Je le calcule sans utiliser le tir prédit ni son match : uniquement à partir des autres matchs du joueur, ceux du groupe d'apprentissage. L'erreur moyenne passe de 3,3 à **1,7 point**. Le point bleu se rapproche du losange noir pour 9 joueurs sur 11. Pour LeBron James et Anthony Davis, déjà presque justes sans cette information (moins de 0,4 point d'écart), il s'en éloigne un peu (moins de 0,9 point).
+
+**Une réserve.** Les matchs du groupe d'apprentissage couvrent les 10 saisons, y compris celles qui suivent le tir prédit. Le gain de 3,3 à 1,7 point est donc un peu optimiste : je le recalculerai à partir des saisons précédentes uniquement (§5).
+
+### 3.6 Interprétabilité locale : pourquoi cette probabilité pour ce tir ?
+
+Le modèle donne une probabilité pour chaque tir, mais il ne dit pas pourquoi. Pour l'expliquer, j'utilise **SHAP**.
+
+**Le principe.** Je pars de la réussite moyenne prédite par le modèle, **47,1 %** : c'est le point de départ, avant de savoir quoi que ce soit sur le tir. Puis, feature par feature, SHAP mesure de combien elle fait monter ou baisser la probabilité. La somme des contributions retombe exactement sur la probabilité prédite. C'est de l'interprétabilité **locale** : elle explique **un** tir précis, pas le modèle en général.
+
+**Le modèle expliqué** est le gradient boosting à 12 features du §3.4 (AUC 0,670). Il traite le geste, la zone, le poste et les équipes comme des catégories, ce que l'outil SHAP le plus rapide (`TreeExplainer`) ne sait pas lire : ses contributions ne retombaient pas sur la prédiction. J'utilise donc la version de SHAP qui interroge le modèle de l'extérieur : exacte pour les trois tirs ci-dessous, approchée pour les 1 000 tirs de la vue d'ensemble.
+
+**Le choix des tirs.** Pour qu'ils soient représentatifs, je les choisis par une règle : dans le jeu de validation, le tir dont la probabilité prédite est la plus proche de la médiane de sa catégorie.
+
+#### Un dunk de Giannis Antetokounmpo
+
+![Explication SHAP d'un dunk](figures/prep_14_shap_dunk.png)
+
+La distance (1 pied) ajoute **23,6 points** et le geste (dunk en pénétration) **21,9 points** : à eux deux, ils expliquent presque toute la probabilité finale de 92,1 %. Les autres features bougent de moins d'un point chacune. Le modèle est juste sur cette catégorie : Giannis Antetokounmpo réussit 92,2 % de ses 322 dunks du jeu de validation, pour 89,0 % prédit en moyenne.
+
+#### Un tir à 3 points de Stephen Curry dans le corner
+
+![Explication SHAP d'un tir dans le corner](figures/prep_15_shap_corner.png)
+
+Le geste « Jump Shot » (tir en suspension simple) fait baisser la probabilité de **11,1 points**, alors que la distance (24 pieds) ne compte presque pas (−0,8 point). Ce n'est pas une erreur : dans les données, 92 % des « Jump Shot » sont pris à plus de 15 pieds, donc le geste contient déjà l'information de distance. Quand deux features disent la même chose, SHAP partage l'effet entre elles, et ici c'est le geste qui le prend. Le corner ajoute 1,1 point : c'est le tir à 3 points le plus court (22 pieds contre 23,75 de face). Sur les 102 tirs de ce type de Stephen Curry en validation, la réussite réelle est de 36,3 %, pour 38,4 % prédit.
+
+#### Un tir de James Harden au buzzer
+
+![Explication SHAP d'un tir au buzzer](figures/prep_16_shap_buzzer.png)
+
+Quatre features font chuter la probabilité de 47,1 % à **6,6 %** : le temps restant (0 seconde, −13,1 points), la distance (39 pieds, −11,8), le geste (−9,6) et la profondeur (44 pieds de la ligne de fond, −7,3). La distance et la profondeur décrivent le même fait, un tir de très loin, et se partagent l'effet. Le temps restant compte en plus : à 0 seconde, le joueur tire parce que la période se termine, pas parce qu'il a un bon tir. C'est le même phénomène que les −18,7 points des tirs de fin de période (§2.3). Sur les 92 tirs de cette catégorie (2 dernières secondes, plus de 30 pieds, 11 joueurs étudiés), la réussite réelle est de 15,2 %, pour 8,8 % prédit en moyenne. Avec si peu de tirs, la marge d'erreur est de ± 7 points : l'écart n'est pas significatif.
+
+#### Vue d'ensemble : interprétabilité globale
+
+En faisant la moyenne, sur 1 000 tirs de validation, de la taille des contributions (sans le signe), j'obtiens le poids de chaque feature dans l'ensemble des prédictions.
+
+![Contribution moyenne de chaque feature](figures/prep_13_shap_global.png)
+
+Le geste déplace la probabilité d'un tir de **8,0 points** en moyenne et la distance de **4,8 points** : près de 13 points à eux deux, plus que les 10 autres features réunies (9,0 points). Ce classement rejoint celui de l'importance par permutation (§3.4) : les cinq premières features sont les mêmes, dans le même ordre, et la corrélation de rang entre les deux classements vaut **0,82**. Deux méthodes différentes arrivent à la même conclusion : c'est la nature du tir, quel geste et d'où, qui décide de sa réussite.
+
+**Deux précautions de lecture.**
+
+- **Les features qui se recoupent se partagent l'effet** (le geste et la distance pour le corner, la distance et la profondeur pour le buzzer). Il faut lire leurs contributions ensemble, pas une par une.
+- **SHAP explique le modèle, pas le basket.** Une contribution de moins d'un point, comme l'adversaire pour le dunk (−0,7), traduit un petit effet appris par le modèle, pas une vérité sur le jeu.
 
 ---
 
@@ -328,10 +374,10 @@ L'objectif 2 demande la probabilité que **chaque joueur** marque. J'ai donc com
 
 1. **Trois modèles complémentaires**, à partir de ce dataset :
    - *Tirs anonymes* : le modèle du §3, sans information sur le joueur. Il mesure la difficulté de chaque tir.
-   - *Adresse au-delà de l'attendu* : l'écart entre la réussite réelle d'un joueur et celle prévue par le modèle anonyme (§3.5), à calculer saison par saison, et à partir des saisons précédentes uniquement pour éviter toute fuite.
+   - *Bonus d'adresse* : l'écart entre la réussite réelle d'un joueur et celle prévue par le modèle anonyme (§3.5), à calculer saison par saison, et à partir des saisons précédentes uniquement pour éviter toute fuite.
    - *Meilleurs joueurs* : le modèle complet, présenté sur les 11 joueurs.
 2. **Régler les modèles** sur les 12 features retenues : tout nouveau modèle devra battre 0,653 et 0,670.
-3. **Expliquer les prédictions** avec SHAP, en s'appuyant sur les modificateurs de geste.
+3. **Étendre l'explication SHAP** (§3.6) au modèle final, et l'utiliser pour expliquer l'écart entre la réussite prédite et réelle de chaque joueur (§3.5).
 
 ## Lexique
 
@@ -351,7 +397,10 @@ L'objectif 2 demande la probabilité que **chaque joueur** marque. J'ai donc com
 | **Arbre de décision** | Une suite de questions oui / non (« distance < 4 pieds ? ») qui mène à une prédiction |
 | **Gradient boosting** | Un modèle qui combine des centaines de petits arbres de décision, chacun corrigeant les erreurs du précédent |
 | **Importance par permutation** | La mesure de l'utilité d'une feature : je la mélange au hasard et je regarde de combien la note du modèle baisse |
+| **SHAP** | Une méthode qui décompose la probabilité donnée à un tir : partant de la réussite moyenne prédite, elle mesure de combien chaque feature la fait monter ou baisser |
+| **Interprétabilité locale / globale** | Expliquer **une** prédiction (pourquoi 92 % pour ce dunk) / expliquer le modèle **en général** (quelles features pèsent le plus sur l'ensemble des tirs) |
 | **Sélection de features** | Ne garder que les features utiles au modèle, pour le simplifier sans perdre en qualité |
+| **Bonus d'adresse** | Ce qu'un joueur marque, moins ce qu'un joueur moyen aurait marqué avec les mêmes tirs (+6 = 6 tirs réussis de plus sur 100) |
 | **Feature redondante** | Une feature dont l'information est déjà contenue dans une autre |
 | **Réglage (hyperparamètres)** | Les paramètres choisis avant l'entraînement (nombre d'arbres, profondeur...). Pas encore faits. |
 | **AUC** (*Area Under the Curve*, aire sous la courbe ROC) | Une note de 0,5 (hasard) à 1 (parfait) : la proportion de paires « un tir réussi, un tir raté » où le modèle donne la probabilité la plus haute au tir réussi |
@@ -375,4 +424,6 @@ docker compose exec -w /app/test/paul jupyter python -m preprocessing.feature_se
 docker compose exec -w /app/test/paul jupyter python -m preprocessing.figures           # figures de ce rapport
 ```
 
-Prérequis : les CSV saisonniers décompressés dans `data/raw/shots_csv/` à la racine du dépôt (voir README).
+L'interprétabilité (§3.6) se calcule directement dans le notebook `rapport.ipynb`, à la fin (quelques minutes).
+
+Prérequis : les données ne sont pas dans le dépôt (le dossier `data/` est exclu de Git, les 22 CSV pèsent environ 850 Mo). Il faut télécharger les fichiers `NBA_*_Shots.csv.zip` du dépôt [DomSamangy/NBA_Shots_04_25](https://github.com/DomSamangy/NBA_Shots_04_25) et les décompresser dans `data/raw/shots_csv/`, à la racine du dépôt.
